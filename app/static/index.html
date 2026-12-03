@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Marketing Intelligence Assistant - SEO audit</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#5b6675; --line:#dde2ea;
+          --pass:#1a7f4b; --warn:#b26a00; --fail:#c0262d; --na:#6b7280; --accent:#2b5fd9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12161c; --card:#1b212a; --ink:#e8ecf2; --muted:#9aa6b6; --line:#2d3643;
+            --pass:#4cc38a; --warn:#f0b04a; --fail:#ff7b7b; --na:#9aa6b6; --accent:#7aa2ff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 8px; }
+  .muted { color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin:14px 0; }
+  form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input[type=text] { flex:1 1 320px; padding:10px; font-size:15px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); }
+  input[type=number] { width:70px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); }
+  button { padding:10px 18px; font-size:15px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .score { font-size:56px; font-weight:700; line-height:1; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; font-weight:600; border:1px solid currentColor; }
+  .pass { color:var(--pass); } .warn { color:var(--warn); } .fail { color:var(--fail); } .unknown { color:var(--na); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-word; }
+  .scroll { overflow-x:auto; } details { margin-top:8px; } summary { cursor:pointer; color:var(--accent); }
+  .err { border-color:var(--fail); color:var(--fail); } ol { padding-left:20px; margin:6px 0; } li { margin-bottom:8px; }
+  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:6px 0; } .bar > div { height:100%; background:currentColor; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI Marketing Intelligence Assistant</h1>
+  <div class="muted">Enter a product website. The app crawls it and reports 5 SEO metrics, an overall score and a prioritised action list.</div>
+
+  <div class="card">
+    <form id="form">
+      <input id="url" type="text" placeholder="https://www.example.com" aria-label="Website address" required>
+      <label class="muted">Pages <input id="max" type="number" min="1" max="50" value="10"></label>
+      <button id="go" type="submit">Run audit</button>
+    </form>
+    <div id="llm" class="muted" style="margin-top:8px;font-size:13px"></div>
+    <div id="status" class="muted" role="status" style="margin-top:8px"></div>
+  </div>
+  <div id="out"></div>
+</main>
+
+<script>
+// All page text from the crawled site is inserted with textContent (never innerHTML),
+// so a hostile <title> on the audited site cannot run script in this page.
+const $ = (id) => document.getElementById(id);
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === "class") node.className = v; else node.setAttribute(k, v); }
+  for (const kid of kids) node.append(kid instanceof Node ? kid : document.createTextNode(String(kid ?? "")));
+  return node;
+}
+function table(headers, rows) {
+  const t = el("table"); const head = el("tr"); headers.forEach(h => head.append(el("th", {}, h))); t.append(head);
+  rows.forEach(r => { const tr = el("tr"); r.forEach(c => tr.append(el("td", {}, c))); t.append(tr); });
+  return el("div", { class: "scroll" }, t);
+}
+function detailsFor(m) {
+  const d = m.details; const wrap = el("details", {}, el("summary", {}, "Show details"));
+  if (m.id === "title_meta") {
+    wrap.append(table(["Page", "Title (len)", "Description (len)", "Result"],
+      d.pages.map(p => [p.url, `${p.title ?? "(missing)"} (${p.title_length})`,
+        `${p.meta_description ?? "(missing)"} (${p.meta_description_length})`, p.passes ? "pass" : p.issues.join("; ")])));
+  } else if (m.id === "broken_links") {
+    wrap.append(d.broken_links.length ? table(["Broken link", "HTTP", "Found on page"], d.broken_links.map(b => [b.broken_url, b.status, b.found_on]))
+                                      : el("p", {}, "No broken internal links found."));
+    if (d.unverified_links.length) wrap.append(el("p", { class: "muted" }, "Could not be verified:"), table(["Link", "Reason", "Found on"], d.unverified_links.map(u => [u.url, u.reason, u.found_on])));
+  } else if (m.id === "headings") {
+    wrap.append(table(["Page", "H1", "Result"], d.pages.map(p => [p.url, p.h1 ?? `(${p.h1_count} H1s)`, p.status === "pass" ? "pass" : p.issues.join("; ")])));
+  } else if (m.id === "structured_data") {
+    wrap.append(table(["Page", "Schema types", "Notes"], d.pages.map(p => [p.url, p.types.join(", ") || "(none)", p.invalid_blocks.join("; ")])));
+  } else if (m.id === "ai_crawler_access") {
+    wrap.append(table(["AI crawler", "State", "Purpose"], d.bots.map(b => [b.bot, b.state.replace("_", " "), b.purpose])));
+  }
+  return wrap;
+}
+function metricCard(m) {
+  const score = m.score === null ? "not scored" : `${m.score}/100`;
+  const card = el("div", { class: "card " + m.status },
+    el("h2", {}, m.name + " ", el("span", { class: "badge " + m.status }, m.status.toUpperCase())),
+    el("div", {}, score, el("span", { class: "muted" }, `  (weight ${m.weight})`)),
+    el("div", { class: "bar" }, el("div", { style: `width:${m.score ?? 0}%` })),
+    el("p", { style: "color:var(--ink)" }, m.summary),
+    el("p", { class: "muted" }, el("b", {}, "Why it matters: "), m.why_it_matters),
+    el("p", { class: "muted" }, el("b", {}, "How measured: "), m.how_measured),
+    el("p", { class: "muted" }, el("b", {}, "Good vs bad: "), m.good_vs_bad));
+  card.append(detailsFor(m));
+  return card;
+}
+function render(r) {
+  const out = $("out"); out.replaceChildren();
+  const o = r.overall;
+  out.append(el("div", { class: "card" },
+    el("div", { class: "muted" }, `Audit of ${r.final_url} - ${r.crawl.pages_audited} pages audited (${r.crawl.stopped_reason})`),
+    el("div", { class: "score" }, o.score === null ? "n/a" : o.score, el("span", { class: "muted", style: "font-size:20px" }, " / 100")),
+    el("div", {}, "Overall SEO score: ", el("b", {}, o.rating)),
+    el("div", { class: "muted", style: "font-size:12px" }, o.formula)));
+  const plan = r.action_plan;
+  const list = el("ol");
+  plan.actions.forEach(a => list.append(el("li", {}, el("b", {}, a.action), el("br"),
+    el("span", { class: "muted" }, `Why: ${a.why}  |  Metric: ${a.metric}  |  Effort: ${a.effort}`))));
+  out.append(el("div", { class: "card" }, el("h2", {}, "Action list for this week"),
+    el("div", { class: "muted", style: "font-size:12px" }, plan.source === "llm" ? `Written by an LLM (${plan.model}) from the crawler's findings` : "Written by built-in rules"),
+    list, plan.note ? el("div", { class: "muted", style: "font-size:12px" }, plan.note) : ""));
+  const grid = el("div", { class: "grid" }); r.metrics.forEach(m => grid.append(metricCard(m))); out.append(grid);
+  if (r.crawl.skipped_by_robots_txt.length) out.append(el("div", { class: "card muted" }, `Skipped because robots.txt disallows them: ${r.crawl.skipped_by_robots_txt.join(", ")}`));
+  out.append(el("details", { class: "card" }, el("summary", {}, "Raw JSON from the API"), el("pre", { style: "overflow:auto;font-size:12px" }, JSON.stringify(r, null, 2))));
+}
+fetch("/api/health").then(r => r.json()).then(h => {
+  $("llm").textContent = h.llm.configured
+    ? `Action list will be written by the LLM: ${h.llm.provider} (${h.llm.model})`
+    : "No LLM key found: the action list will use built-in rules. Add GEMINI_API_KEY or GROQ_API_KEY to .env and restart.";
+}).catch(() => {});
+$("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const go = $("go"), status = $("status"); go.disabled = true; $("out").replaceChildren();
+  status.textContent = "Crawling... this can take up to a minute.";
+  try {
+    const res = await fetch("/api/audit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: $("url").value, max_pages: Number($("max").value) }) });
+    const data = await res.json();
+    if (!res.ok) { status.textContent = ""; $("out").append(el("div", { class: "card err" }, `Error (${data.error.code}): ${data.error.message}`)); }
+    else { status.textContent = "Done."; render(data); }
+  } catch (e) { status.textContent = ""; $("out").append(el("div", { class: "card err" }, "Could not reach the server: " + e.message)); }
+  finally { go.disabled = false; }
+});
+</script>
+</body>
+</html>

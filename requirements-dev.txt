@@ -1,0 +1,3 @@
+-r requirements.txt
+reportlab>=4.0   # only needed to rebuild README.pdf
+pytest>=8.0      # optional: the tests also run with plain `python -m unittest`
